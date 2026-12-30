@@ -1,0 +1,23 @@
+[package]
+name = "timeline"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata.rusty]
+app = "Timeline"
+
+[dependencies]
+pulse_ui = { path = "ui" }
+chrono = { version = "0.4", features = ["serde"] }
+csv = "1.3"
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+rfd = "0.15"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 2
+strip = true
