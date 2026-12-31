@@ -68,6 +68,23 @@ paths through the same import flow at startup. Use supported input types only.
 - Use JSON for lossless backups. CSV is for spreadsheet exchange. Include a header `title,start,end,lane,notes` with `title` and `start` required. Use `YYYY-MM-DD` dates. Blank ends create milestones; blank lanes use `General`. Quote fields containing commas, quotes or newlines. To discourage formula evaluation, CSV export prefixes formula-like text with an apostrophe; it remains on CSV reimport.
 - Dates are calendar days in years 0001–9999, not clock times. A library supports 64 timelines, 5,000 events total and 3 MiB of event text. Files are limited to 8 MiB. The app does not synchronize, encrypt data or contact any service. Choosing a shared or cloud-backed folder for exports may expose them to others.
 
+## WinUI 3 preview
+
+The optional WinUI 3 interface uses a local Rust engine. It stores its own settings
+and Worksets under `%LOCALAPPDATA%\Rusty\Timeline.WinUI`. The release downloads
+still use the original interface; some features and shortcuts differ.
+
+From the repository root, with the .NET 10 SDK, Windows App Runtime 2, stable Rust
+for MSVC, Visual C++ tools and the Windows SDK:
+
+```powershell
+dotnet build .\winui\RustyTimeline.csproj -c Release -r win-x64
+cargo test --locked --release --manifest-path .\winui\engine\Cargo.toml
+```
+
+Open `RustyTimeline.exe` in the build output. Keep `rusty-timeline-engine.exe` and
+the other output files beside it. Press **Ctrl+Alt+J** for Worksets and help.
+
 ## Build from source
 
 Use current stable Rust (MSVC), Visual Studio Build Tools with C++ and the Windows SDK, and PowerShell 7. Install the matching Rust target and MSVC libraries for each architecture. The first build needs access to the Cargo dependencies.
