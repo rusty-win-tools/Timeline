@@ -33,6 +33,15 @@ public sealed partial class MainWindow
     private static string Text(JsonElement data, string key) => data.GetProperty(key).ToString();
     private static TextBlock Detail(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
     private static string Iso(DateOnly day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private static string Amount(int count, string unit) => $"{count:N0} {unit}{(count == 1 ? "" : "s")}";
+
+    private static TextBlock Wrapped(TextBlock text)
+    {
+        text.TextTrimming = TextTrimming.None;
+        text.TextWrapping = TextWrapping.Wrap;
+        return text;
+    }
+
     private static StackPanel Stack(params UIElement[] elements)
     {
         var panel = new StackPanel { Spacing = 8 };
@@ -40,23 +49,18 @@ public sealed partial class MainWindow
         return panel;
     }
 
-    private static StackPanel Bar(params UIElement[] elements)
+    private static StackPanel TwoLines(TextBlock primary, TextBlock secondary)
     {
-        var panel = Stack(elements);
-        panel.Orientation = Orientation.Horizontal;
+        var panel = Stack(primary, secondary);
+        panel.Spacing = 2;
         return panel;
     }
 
-    private static Grid Columns(params FrameworkElement[] controls)
+    private static Border TableHead(Grid columns)
     {
-        var grid = new Grid { ColumnSpacing = 10 };
-        foreach (var control in controls)
-        {
-            Grid.SetColumn(control, grid.ColumnDefinitions.Count);
-            grid.ColumnDefinitions.Add(new ColumnDefinition());
-            grid.Children.Add(control);
-        }
-        return grid;
+        var header = RustyUi.Inset(columns);
+        header.Padding = new Thickness(12, 7, 14, 7);
+        return header;
     }
 
     private static ComboBox Choice(string header, string[] items, int selected = 0) =>
@@ -98,7 +102,7 @@ public sealed partial class MainWindow
             indicator.Visibility = Visibility.Collapsed;
             var scroll = new ScrollViewer { Content = body };
             progressBars.Add((indicator, message, progress, cancel, scroll));
-            body.Children.Add(Card(Stack(Heading("Opening the library"), Detail("Reading the local preview profile."),
+            body.Children.Add(Card(Stack(Heading("Opening the library"), Detail("Reading your local timelines."),
                 ActionButton("Retry loading", LoadLibrary))));
             var frame = new Grid { RowSpacing = 5 };
             frame.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -108,10 +112,10 @@ public sealed partial class MainWindow
             frame.Children.Add(scroll);
             AddPage(name, glyph, frame, onShow, actions);
         }
-        Page("Timeline", "\uE9D2", chartPage, Bar(Jump("Library", 2), NewEvent()), ShowTimeline);
-        Page("Events", "\uE8FD", eventsPage, Bar(Jump("Timeline", 0), NewEvent()));
-        Page("Library", "\uE8F1", libraryPage, Bar(Jump("Exchange", 3), NewTimeline()));
-        Page("Exchange", "\uE8B5", exchangePage, Bar(Jump("Library", 2), ActionButton("Choose import", Inspect, true)));
+        Page("Timeline", "\uE9D2", chartPage, RustyUi.Toolbar(Jump("Library", 2), NewEvent()), ShowTimeline);
+        Page("Events", "\uE8FD", eventsPage, RustyUi.Toolbar(Jump("Timeline", 0), NewEvent()));
+        Page("Library", "\uE8F1", libraryPage, RustyUi.Toolbar(Jump("Exchange", 3), NewTimeline()));
+        Page("Exchange", "\uE8B5", exchangePage, RustyUi.Toolbar(Jump("Library", 2), ActionButton("Choose import", Inspect, true)));
     }
 
     private void Progress(string? status = null)
@@ -149,7 +153,7 @@ public sealed partial class MainWindow
             {
                 page.Children.Clear();
                 page.Children.Add(Card(Stack(Heading("The library could not be opened"),
-                    Detail("Check access to the preview profile. Unreadable files will not be replaced."),
+                    Detail("Check access to the local data folder. Unreadable files will not be replaced."),
                     ActionButton("Retry loading", LoadLibrary, true))));
             }
             throw;
@@ -194,12 +198,12 @@ public sealed partial class MainWindow
         {
             Status(page);
             if (HasTimeline)
-                page.Children.Add(Card(Stack(Heading(Text(CurrentTimeline, "name")),
-                    Detail("This timeline has no events. Start with a milestone or add a span with inclusive dates."), NewEvent())));
+                page.Children.Add(Stack(RustyUi.Empty("\uE9D2", "Add the first event",
+                    "Use a milestone for one date or a span for a range of dates. Both ends count."), NewEvent()));
             else
-                page.Children.Add(Card(Stack(Heading("Build a history"),
-                    Detail("Create a timeline for a project, trip or life story. Timeline only shows events you enter, never your computer activity."),
-                    Bar(NewTimeline(), Jump("Import a history", 3)))));
+                page.Children.Add(Stack(RustyUi.Empty("\uE9D2", "Start a history",
+                    "Create a timeline for a project, trip or life story. Timeline only shows events you enter, never your computer activity."),
+                    RustyUi.Toolbar(NewTimeline(), Jump("Import a history", 3))));
         }
     }
 
@@ -207,7 +211,7 @@ public sealed partial class MainWindow
     {
         if (SaveIssue.Length != 0)
             page.Children.Add(Card(Stack(Heading("Changes are in memory only"), Detail(SaveIssue),
-                Bar(ActionButton("Retry save", () => Change(new { op = "save", revision = Revision }, true), true),
+                RustyUi.Toolbar(ActionButton("Retry save", () => Change(new { op = "save", revision = Revision }, true), true),
                     Jump("Make a backup", 3), ActionButton("Reload", Reload)))));
         if (Reviewing && page != exchangePage)
             page.Children.Add(Card(Stack(Detail("An import is waiting for review."), Jump("Finish import", 3))));
@@ -217,9 +221,11 @@ public sealed partial class MainWindow
             var redo = ActionButton("Redo", () => Change(new { op = "redo", revision = Revision }));
             undo.IsEnabled = !Reviewing && library.GetProperty("can_undo").GetBoolean();
             redo.IsEnabled = !Reviewing && library.GetProperty("can_redo").GetBoolean();
-            var heading = Heading(page == libraryPage ? $"{Timelines.GetArrayLength()} timelines  ·  {Text(library, "count")} events"
+            ToolTipService.SetToolTip(undo, "Undo the last library change (Ctrl+Z)");
+            ToolTipService.SetToolTip(redo, "Redo the last undone change (Ctrl+Y)");
+            var heading = Heading(page == libraryPage ? $"{Amount(Timelines.GetArrayLength(), "timeline")}  ·  {Amount(library.GetProperty("count").GetInt32(), "event")}"
                 : HasTimeline ? Text(CurrentTimeline, "name") : "Your library");
-            heading.TextTrimming = TextTrimming.CharacterEllipsis;
+            ToolTipService.SetToolTip(heading, heading.Text);
             FrameworkElement current = heading;
             if (page != libraryPage && Timelines.GetArrayLength() > 1)
             {
@@ -240,9 +246,11 @@ public sealed partial class MainWindow
                 };
                 current = choose;
             }
-            var status = Caption(SaveIssue.Length == 0 ? "Saved locally" : "Not saved");
-            status.VerticalAlignment = VerticalAlignment.Center;
-            page.Children.Add(Row(new Border(), current, Bar(status, undo, redo)));
+            var status = RustyUi.Badge(SaveIssue.Length == 0 ? "Saved locally" : "Not saved");
+            status.Margin = new Thickness(0, 5, 0, 0);
+            var actions = RustyUi.Toolbar(status, undo, redo);
+            actions.HorizontalAlignment = HorizontalAlignment.Right;
+            page.Children.Add(RustyUi.Pair(current, actions, 520, 1.2));
         }
     }
 
@@ -258,13 +266,29 @@ public sealed partial class MainWindow
         Status(libraryPage);
         if (!HasTimeline)
         {
-            libraryPage.Children.Add(Card(Stack(Heading("No timelines yet"), Detail("Add a timeline or review a local backup."), Bar(NewTimeline(), Jump("Exchange", 3)))));
+            libraryPage.Children.Add(Stack(RustyUi.Empty("\uE8F1", "No timelines yet",
+                "Start a new history or review a JSON backup or CSV file before adding it."),
+                RustyUi.Toolbar(NewTimeline(), Jump("Import a history", 3))));
             return;
         }
-        var names = Timelines.EnumerateArray().Select(t => $"{Text(t, "name")}    ·    {Text(t, "count")} events").ToArray();
         int active = library.GetProperty("active").GetInt32();
-        var list = new ListView { ItemsSource = names, SelectedIndex = active, MaxHeight = 270 };
+        var list = new ListView { ItemContainerStyle = StyleFor("ResultItem"), MaxHeight = 385 };
         AutomationProperties.SetName(list, "Histories in this library");
+        static Grid HistoryRow(FrameworkElement name, string lanes, string events, bool header = false) =>
+            RustyUi.Cells((name, 2.6), (RustyUi.Cell(lanes, true, header), .7), (RustyUi.Cell(events, true, header), .8));
+        var columns = TableHead(HistoryRow(RustyUi.Cell("Timeline", muted: true), "Lanes", "Events", true));
+        foreach (var history in Timelines.EnumerateArray())
+        {
+            string name = Text(history, "name");
+            string range = Text(history, "range") is { Length: > 0 } dates ? dates : "No dates yet";
+            string lanes = Text(history, "lanes"), count = Text(history, "count");
+            string state = list.Items.Count == active ? "Active   ·   " : "";
+            var row = HistoryRow(TwoLines(RustyUi.Cell(name), RustyUi.Cell(state + range, muted: true)), lanes, count);
+            AutomationProperties.SetName(row, $"{state}{name}, {range}, {lanes} lanes, {count} events");
+            list.Items.Add(row);
+        }
+        list.SelectedIndex = active;
+        list.Loaded += (_, _) => { if (list.SelectedItem != null) list.ScrollIntoView(list.SelectedItem); };
         var details = Stack();
         void Select()
         {
@@ -285,19 +309,26 @@ public sealed partial class MainWindow
             });
             var remove = ActionButton("Delete", async () =>
             {
-                if (await ConfirmAsync("Delete this timeline?", $"Remove “{name}” and {Text(item, "count")} events? Consider exporting first. Undo is available only in this session.", "Delete"))
+                if (await ConfirmAsync("Delete this timeline?", $"Remove “{name}” and {Amount(item.GetProperty("count").GetInt32(), "event")}? Consider exporting first. Undo is available only in this session.", "Delete"))
                     await Change(new { op = "remove", revision = Revision, index, confirmed = true });
             });
-            details.Children.Add(Heading($"{name}{(index == active ? "   ·   Active" : "")}"));
-            details.Children.Add(Detail($"{Text(item, "lanes")} lanes   ·   {Text(item, "count")} events    {Text(item, "range")}"));
-            details.Children.Add(Bar(open, ActionButton("Rename", () => NameTimeline(index)), duplicate, remove));
+            var rename = ActionButton("Rename", () => NameTimeline(index));
+            open.IsEnabled = index == active || !Reviewing;
+            rename.IsEnabled = duplicate.IsEnabled = remove.IsEnabled = !Reviewing;
+            details.Children.Add(Wrapped(Heading(name)));
+            details.Children.Add(Detail(Text(item, "range") is { Length: > 0 } range ? range : "No events yet"));
+            details.Children.Add(Wrapped(Caption($"{Amount(item.GetProperty("count").GetInt32(), "event")}   ·   {Amount(item.GetProperty("lanes").GetInt32(), "lane")}")));
+            details.Children.Add(RustyUi.Toolbar(open, rename, duplicate, remove));
         }
         list.SelectionChanged += (_, _) => Select();
         Select();
-        libraryPage.Children.Add(Card(Stack(list, details)));
-        libraryPage.Children.Add(Card(Stack(Heading("Local library"),
-            Detail("Your separate preview library saves automatically, unencrypted. Up to 64 timelines, 5,000 events and 3 MiB of event text. Undo keeps the last 32 changes in this session."),
-            Bar(Jump("Exchange", 3), ActionButton("Reload saved copy", Reload)))));
+        var selected = Card(details);
+        selected.VerticalAlignment = VerticalAlignment.Top;
+        libraryPage.Children.Add(RustyUi.Pair(Card(Stack(columns, list)), selected, 740, 1.55));
+        libraryPage.Children.Add(Card(Stack(Heading("Local storage"),
+            Detail("Changes save automatically without encryption. Undo keeps up to 32 changes in this session."),
+            Wrapped(Caption("Library limits: 64 timelines, 5,000 events and 3 MiB of event text.")),
+            RustyUi.Toolbar(Jump("Back up or export", 3), ActionButton("Reload saved copy", Reload)))));
     }
 
     private async Task<bool> Prompt(string heading, StackPanel body, string accept, Func<object> read,
@@ -306,6 +337,7 @@ public sealed partial class MainWindow
         CheckEditable();
         string original = JsonSerializer.Serialize(read());
         var error = Detail("");
+        error.Visibility = Visibility.Collapsed;
         var dialog = new ContentDialog
         {
             XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme, Title = heading,
@@ -340,6 +372,7 @@ public sealed partial class MainWindow
                 try { updated = await Send(read()); break; }
                 catch (PreviewException ex) when (!ex.Disconnected) { error.Text = ex.Message; }
                 catch (InvalidDataException ex) { error.Text = ex.Message; }
+                error.Visibility = Visibility.Visible;
             }
         }
         finally { hostDialog = drafting = false; }
@@ -351,7 +384,7 @@ public sealed partial class MainWindow
     private async Task NameTimeline(int? index)
     {
         CheckEditable();
-        var name = new TextBox { Header = "Unique name", Text = index is int i ? Text(Timelines[i], "name") : "" };
+        var name = new TextBox { Header = "Unique name", PlaceholderText = "Project, trip or history", Text = index is int i ? Text(Timelines[i], "name") : "" };
         var revision = Revision;
         if (await Prompt(index == null ? "New timeline" : "Rename timeline", Stack(name, Caption("Up to 64 characters.")),
             index == null ? "Create" : "Rename", () => new { op = index == null ? "new" : "rename", revision, name = name.Text, index },
@@ -386,6 +419,8 @@ public sealed partial class MainWindow
     private static bool ParseDay(string text, out DateOnly day) =>
         DateOnly.TryParseExact(text.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
 
+    private static string SpanLength(DateOnly first, DateOnly last) => Amount(last.DayNumber - first.DayNumber + 1, "day");
+
     private static FrameworkElement DateEntry(TextBox field)
     {
         // Keep conversion to UTC in range even at Gregorian year boundaries.
@@ -395,6 +430,7 @@ public sealed partial class MainWindow
         var picker = new CalendarDatePicker
         {
             PlaceholderText = "Pick a date", VerticalAlignment = VerticalAlignment.Bottom,
+            HorizontalAlignment = HorizontalAlignment.Stretch, MinWidth = 0,
             CalendarIdentifier = CalendarIdentifiers.Gregorian,
             MinDate = LocalDate(DateOnly.MinValue), MaxDate = LocalDate(DateOnly.MaxValue)
         };
@@ -416,7 +452,9 @@ public sealed partial class MainWindow
         var today = new Button { Content = "Today", VerticalAlignment = VerticalAlignment.Bottom };
         AutomationProperties.SetName(today, $"Set {field.Header} to today");
         today.Click += (_, _) => field.Text = Iso(DateOnly.FromDateTime(DateTime.Today));
-        return Row(new Border(), Columns(field, picker), today);
+        var shortcuts = Row(new Border(), picker, today);
+        shortcuts.VerticalAlignment = VerticalAlignment.Bottom;
+        return RustyUi.Pair(field, shortcuts, 385, .75);
     }
 
     private async Task EventDialog(int? index = null, bool duplicate = false, string? date = null, string? lane = null)
@@ -425,10 +463,11 @@ public sealed partial class MainWindow
         if (!HasTimeline) { await NameTimeline(null); return; }
         var revision = Revision;
         string Field(string key, string fallback = "") => index is int i ? Text(Entries[i], key) : fallback;
-        var title = new TextBox { Header = "Event title", Text = Field("title") };
+        var title = new TextBox { Header = "Event title", PlaceholderText = "What happened?", Text = Field("title") };
         var kind = Choice("Type", ["Milestone", "Span"], Field("end").Length == 0 ? 0 : 1);
         var lanes = Lanes;
-        var destination = new AutoSuggestBox { Header = "Lane", Text = Field("lane", lane ?? filters.Lane ?? "General"), ItemsSource = lanes };
+        var destination = new AutoSuggestBox { Header = "Lane", PlaceholderText = "Choose or type a lane",
+            Text = Field("lane", lane ?? filters.Lane ?? "General"), ItemsSource = lanes };
         destination.TextChanged += (_, args) =>
         {
             if (args.Reason == AutoSuggestionBoxTextChangeReason.UserInput)
@@ -448,8 +487,7 @@ public sealed partial class MainWindow
             if (!ParseDay(start.Text, out var from)) { spanInfo.Text = "Enter a date in YYYY-MM-DD format."; return; }
             if (kind.SelectedIndex == 0) { spanInfo.Text = $"Milestone   ·   {from.DayOfWeek}"; return; }
             if (!ParseDay(end.Text, out var to) || to < from) { spanInfo.Text = "Enter an end date on or after the start."; return; }
-            int days = to.DayNumber - from.DayNumber + 1;
-            spanInfo.Text = days == 1 ? "1 day, inclusive" : $"{days:N0} days, inclusive";
+            spanInfo.Text = $"{SpanLength(from, to)}, inclusive";
         }
         void UpdateEnd()
         {
@@ -470,8 +508,8 @@ public sealed partial class MainWindow
         void Count() => notes.Header = $"Notes   ·   {Notes().EnumerateRunes().Count():N0} / 2,400";
         notes.TextChanged += (_, _) => Count();
         Count();
-        var editor = Stack(title, Columns(kind, destination), DateEntry(start), endDate, spanInfo, notes,
-            Caption("Ctrl+Enter saves. Use up to 120 characters for the title and 36 for the lane."));
+        var editor = Stack(title, RustyUi.Pair(kind, destination, 315, .74), DateEntry(start), endDate, spanInfo, notes,
+            Wrapped(Caption("Ctrl+Enter saves. Use up to 120 characters for the title and 36 for the lane.")));
         await Prompt(duplicate ? "Duplicate event" : index.HasValue ? "Edit event" : "New event", editor, "Save event",
             () => new { op = "put", revision, index = duplicate ? null : index, title = title.Text, lane = destination.Text,
                 start = start.Text, end = kind.SelectedIndex == 1 ? end.Text : null, notes = Notes() });

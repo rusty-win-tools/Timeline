@@ -18,12 +18,13 @@ public sealed partial class MainWindow
     private StackPanel? chartControls => timelineBar?.Results;
     private ScrollViewer? laneScroll;
     private const int EventPageSize = 40;
-    private const double Gutter = 115, RowHeight = 50;
+    private const double Gutter = 115, RowHeight = 50, ChartPadding = 12;
     private bool HasChart => chart.ValueKind == JsonValueKind.Object;
     private int CenterDay => chart.GetProperty("center").GetInt32();
     private int DaysVisible => chart.GetProperty("days").GetInt32();
-    private double EventListHeight => Math.Clamp(PageSurface.ActualHeight - 320, 175, 520);
-    private double PlotWidth => Math.Clamp(Math.Floor((PageSurface.ActualWidth > 0 ? PageSurface.ActualWidth : 800) - Gutter - 20), 280, 4096);
+    private double EventListHeight => Math.Clamp(PageSurface.ActualHeight - 270, 175, 640);
+    private double PlotWidth => Math.Clamp(Math.Floor((PageSurface.ActualWidth > 0 ? PageSurface.ActualWidth : 800)
+        - Gutter - 2 * ChartPadding - 20), 280, 4096);
     private static string Day(int day) => Iso(DateOnly.FromDayNumber(day - 1));
 
     private void ResetViews()
@@ -55,6 +56,10 @@ public sealed partial class MainWindow
         PageSurface.SizeChanged += (_, _) =>
         {
             if (HasChart) { resize.Stop(); resize.Start(); }
+        };
+        Root.ActualThemeChanged += (_, _) =>
+        {
+            if (HasChart && chartControls != null) DrawChart(laneScroll?.VerticalOffset ?? 0);
         };
         resize.Tick += async (_, _) =>
         {
@@ -117,12 +122,15 @@ public sealed partial class MainWindow
         var item = Entries[id];
         string title = Text(item, "title");
         var edit = ActionButton("Edit", () => EventDialog(id), true);
+        var duplicate = ActionButton("Duplicate", () => EventDialog(id, true));
         var remove = ActionButton("Delete", () => RemoveEvent(id));
-        var actions = Bar(edit, ActionButton("Duplicate", () => EventDialog(id, true)), remove,
-            ActionButton(onChart ? "Focus date" : "Show on timeline", () => FocusEvent(id)));
-        var heading = Heading(title);
-        heading.TextWrapping = TextWrapping.Wrap;
-        var info = Stack(heading, Detail($"{Text(item, "dates")}   ·   {Text(item, "duration")}   ·   {Text(item, "lane")}"), actions);
+        edit.IsEnabled = duplicate.IsEnabled = remove.IsEnabled = !Reviewing;
+        var actions = RustyUi.Toolbar(edit, ActionButton(onChart ? "Focus date" : "Show on timeline", () => FocusEvent(id)),
+            duplicate, remove);
+        actions.VerticalAlignment = VerticalAlignment.Center;
+        var identity = Stack(Wrapped(Heading(title)), TwoLines(Detail(Text(item, "dates")),
+            Wrapped(Caption($"{Text(item, "duration")}   ·   {Text(item, "lane")}"))));
+        var info = Stack(RustyUi.Pair(identity, actions, 685, .9));
         if (Text(item, "notes").Length != 0)
         {
             var notes = Detail(Text(item, "notes"));
@@ -142,12 +150,51 @@ public sealed partial class MainWindow
         {
             eventList.SelectedIndex = at;
             if (at >= 0) eventList.ScrollIntoView(eventList.Items[at]);
-            eventDetails.Content = at >= 0 ? EventDetails(matches[at], false) : null;
+            eventDetails.Content = at >= 0 ? EventDetails(matches[at], false) :
+                RustyUi.Empty("\uE8FD", "Select an event", "Review dates and notes, edit the entry or find it on the timeline.");
         }
         finally { syncingSelection = false; }
     }
 
-    private static Border NoMatches() => Card(Stack(Heading("No matching events"), Detail("Try different terms, lane or event type, or clear filters.")));
+    private static Border NoMatches() => RustyUi.Empty("\uE721", "No matching events",
+        "Change the search, lane or event type. Clear filters to see the entire history.");
+
+    private static (StackPanel Table, ListView List) EventTable(JsonElement[] entries, double height, string description)
+    {
+        static Grid Columns(FrameworkElement name, FrameworkElement dates, FrameworkElement length) =>
+            RustyUi.Cells((name, 2.1), (dates, 1), (length, 1.1));
+        var head = TableHead(Columns(RustyUi.Cell("Event / lane", muted: true),
+            RustyUi.Cell("Start / end", true, true), RustyUi.Cell("Duration", true, true)));
+        var list = new ListView
+        {
+            ItemContainerStyle = StyleFor("ResultItem"), MaxHeight = height, SelectionMode = ListViewSelectionMode.Single,
+            ItemsSource = Enumerable.Range(0, entries.Length).Cast<object>().ToArray()
+        };
+        AutomationProperties.SetName(list, description);
+        // Only materialize cells and notes for realized rows, including when containers are recycled.
+        list.ContainerContentChanging += (_, args) =>
+        {
+            if (args.InRecycleQueue || args.ItemIndex < 0 || args.ItemIndex >= entries.Length) return;
+            var entry = entries[args.ItemIndex];
+            string start = Text(entry, "start"), end = Text(entry, "end"), lane = Text(entry, "lane"), title = Text(entry, "title");
+            string length = entry.TryGetProperty("duration", out var duration) ? duration.ToString()
+                : ParseDay(start, out var from) && ParseDay(end, out var to) ? SpanLength(from, to) : "Milestone";
+            var name = TwoLines(RustyUi.Cell($"{(end.Length == 0 ? "◆" : "▬")}   {title}"), RustyUi.Cell(lane, muted: true));
+            var first = RustyUi.Cell(start, true);
+            FrameworkElement dates = end.Length == 0 ? first : TwoLines(first, RustyUi.Cell(end, true, true));
+            var row = args.ItemContainer;
+            row.Content = Columns(name, dates, RustyUi.Cell(length, true));
+            string summary = $"{title}   ·   {lane}\n{start}{(end.Length > 0 ? $" – {end}" : "")}   ·   {length}";
+            AutomationProperties.SetName(row, summary);
+            ToolTipService.SetToolTip(row, new TextBlock
+            {
+                Text = $"{summary}\n{Text(entry, "notes")}".TrimEnd(),
+                MaxWidth = 340, MaxLines = 8, TextWrapping = TextWrapping.Wrap
+            });
+            args.Handled = true;
+        };
+        return (Stack(head, list), list);
+    }
 
     private void RenderEvents()
     {
@@ -157,25 +204,10 @@ public sealed partial class MainWindow
         eventDetails = null;
         body.Children.Clear();
         if (matches.Length == 0) { body.Children.Add(NoMatches()); return; }
-        var labels = matches.Select(id =>
-        {
-            var item = plottedEvents[id];
-            string glyph = item.GetProperty("end").ValueKind == JsonValueKind.Null ? "◆" : "▬";
-            return $"{glyph}   {Text(item, "title")}\n{Text(item, "dates")}   ·   {Text(item, "lane")}   ·   {Text(item, "duration")}";
-        }).ToArray();
-        var list = eventList = new ListView { MaxHeight = EventListHeight, SelectionMode = ListViewSelectionMode.Single, ItemsSource = labels };
-        AutomationProperties.SetName(list, "Matching events in date order. Press Enter to edit or F3 for the next match.");
-        eventDetails = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        list.ContainerContentChanging += (_, args) =>
-        {
-            if (list != eventList || args.InRecycleQueue || args.ItemIndex < 0 || args.ItemIndex >= matches.Length) return;
-            var item = plottedEvents[matches[args.ItemIndex]];
-            ToolTipService.SetToolTip(args.ItemContainer, new TextBlock
-            {
-                Text = $"{labels[args.ItemIndex]}\n{Text(item, "notes")}".TrimEnd(),
-                MaxWidth = 340, MaxLines = 8, TextWrapping = TextWrapping.Wrap
-            });
-        };
+        var (table, list) = EventTable(matches.Select(id => plottedEvents[id]).ToArray(), EventListHeight,
+            "Matching events in date order. Press Enter to edit or F3 for the next match.");
+        eventList = list;
+        eventDetails = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
         list.Loaded += (_, _) =>
         {
             if (list == eventList && list.SelectedIndex >= 0) list.ScrollIntoView(list.SelectedItem);
@@ -199,18 +231,19 @@ public sealed partial class MainWindow
                 return;
             }
         };
-        body.Children.Add(Caption("Date order   ·   Double-click to edit   ·   F3 / Shift+F3 moves between matches"));
-        body.Children.Add(list);
-        body.Children.Add(eventDetails);
+        table.Children.Add(Wrapped(Caption("Date order   ·   Double-click to edit   ·   F3 / Shift+F3 moves between matches")));
+        body.Children.Add(RustyUi.Pair(Card(table), eventDetails, 770, 1.65));
     }
 
-    private StackPanel Pager(int start, int total, int size, string name, Action<int> show)
+    private Panel Pager(int start, int total, int size, string name, Action<int> show)
     {
         var previous = ActionButton("Previous", () => { show(start - size); return Task.CompletedTask; });
         var next = ActionButton("Next", () => { show(start + size); return Task.CompletedTask; });
         previous.IsEnabled = start > 0;
         next.IsEnabled = start + size < total;
-        return Bar(previous, next, Caption($"{start + 1}–{Math.Min(total, start + size)} of {total} {name}"));
+        var range = Caption($"{start + 1:N0}–{Math.Min(total, start + size):N0} of {total:N0} {name}");
+        range.Margin = new Thickness(0, 7, 0, 0);
+        return RustyUi.Toolbar(previous, next, range);
     }
 
     private async Task GoToDate()
@@ -263,25 +296,42 @@ public sealed partial class MainWindow
         {
             if (CanInteract && scale.SelectedIndex >= 0) await GuardAsync(() => ShowView(filters, middle, sizes[scale.SelectedIndex]));
         };
-        Button Move(string glyph, string description, int center, int length)
+        Button Move(string glyph, string description, int center, int length, bool enabled)
         {
-            var command = ActionButton(glyph, () => ShowView(filters, center, length));
-            AutomationProperties.SetName(command, description);
-            ToolTipService.SetToolTip(command, description);
+            var command = IconButton(glyph, description);
+            command.IsEnabled = enabled;
+            command.Click += async (_, _) =>
+            {
+                if (CanInteract) await GuardAsync(() => ShowView(filters, center, length));
+            };
             return command;
         }
-        chartControls.Children.Add(Bar(Move("‹", "Earlier", middle - days / 2, days), Move("›", "Later", middle + days / 2, days),
-            Move("−", "Zoom out", middle, days * 2), scale, Move("+", "Zoom in", middle, days / 2),
+        int last = first + days - 1, maxDay = DateOnly.MaxValue.DayNumber + 1;
+        var range = TwoLines(Wrapped(Heading($"{Day(first)} – {Day(last)}")),
+            Wrapped(Caption($"{chart.GetProperty("visible").GetInt32():N0} in view   ·   Drag to pan   ·   Wheel over ruler to zoom")));
+        var fit = ActionButton("Fit", () => ShowView(filters));
+        ToolTipService.SetToolTip(fit, "Fit all matches (Home)");
+        var jump = ActionButton("Go to date", GoToDate);
+        ToolTipService.SetToolTip(jump, "Go to a date (Ctrl+G)");
+        var controls = RustyUi.Toolbar(
+            Move("\uE76B", "Earlier (Left)", middle - days / 2, days, first > 1),
+            Move("\uE76C", "Later (Right)", middle + days / 2, days, last < maxDay),
+            Move("\uE71F", "Zoom out (−)", middle, days * 2, days < maxDay), scale,
+            Move("\uE8A3", "Zoom in (+)", middle, days / 2, days > 7),
             ActionButton("Today", () => ShowView(filters, DateOnly.FromDateTime(DateTime.Today).DayNumber + 1, days)),
-            ActionButton("Fit", () => ShowView(filters)), ActionButton("Go to date", GoToDate)));
-        chartControls.Children.Add(Caption($"{Day(first)} – {Day(first + days - 1)}   ·   {Text(chart, "visible")} in view   ·   Drag to pan   ·   Wheel over ruler to zoom"));
+            fit, jump);
+        controls.VerticalAlignment = VerticalAlignment.Center;
+        controls.HorizontalAlignment = HorizontalAlignment.Right;
         var detailHost = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-        chartControls.Children.Add(Plot(first, days, top, id =>
+        var plot = Plot(first, days, top, id =>
         {
             selection = id;
             detailHost.Content = EventDetails(id, true);
             SyncSelection();
-        }));
+        });
+        var workspace = Card(Stack(RustyUi.Pair(range, controls, 870, .6), plot));
+        workspace.Padding = new Thickness(ChartPadding, 10, ChartPadding, 8);
+        chartControls.Children.Add(workspace);
         if (selection is int selected) detailHost.Content = EventDetails(selected, true);
         chartControls.Children.Add(detailHost);
     }
