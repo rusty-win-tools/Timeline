@@ -39,7 +39,8 @@ public sealed partial class MainWindow
         bool Current() => generation == plotGeneration && CanInteract && hostIndex == 0;
         double width = chart.GetProperty("width").GetDouble();
         var accent = (Brush)Application.Current.Resources["PreviewAccent"];
-        Brush[] palette = [accent, new SolidColorBrush(Colors.SteelBlue), new SolidColorBrush(Colors.MediumSeaGreen),
+        bool highContrast = new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast;
+        Brush[] palette = highContrast ? [accent] : [accent, new SolidColorBrush(Colors.SteelBlue), new SolidColorBrush(Colors.MediumSeaGreen),
             new SolidColorBrush(Colors.MediumPurple), new SolidColorBrush(Colors.IndianRed), new SolidColorBrush(Colors.DarkCyan)];
         Canvas Surface(double height) => new()
         {
@@ -95,7 +96,7 @@ public sealed partial class MainWindow
         }
 
         const string help = "◆ Milestone   ▬ Inclusive span   ·   Double-click a date to add or an event to edit.";
-        var status = Caption(chart.GetProperty("visible").GetInt32() == 0 ? "No events in view. Press Home to fit all matches." : help);
+        var status = Wrapped(Caption(chart.GetProperty("visible").GetInt32() == 0 ? "No events in view. Press Home to fit all matches." : help));
         string initialMessage = status.Text;
         var cursor = new Border { Width = 1, Height = lanes.Height, Background = accent, Opacity = .7,
             Visibility = Visibility.Collapsed, IsHitTestVisible = false };
@@ -114,6 +115,7 @@ public sealed partial class MainWindow
         {
             var track = tracks[index];
             string name = Text(track, "lane");
+            bool continuation = index > 0 && Text(tracks[index - 1], "lane") == name;
             var color = palette[track.GetProperty("color").GetInt32() % palette.Length];
             var label = new Canvas { Width = Gutter, Height = RowHeight };
             var line = new Canvas { Width = width, Height = RowHeight };
@@ -121,12 +123,11 @@ public sealed partial class MainWindow
             Put(lanes, label, 0, index * RowHeight);
             Put(bars, line, 0, index * RowHeight);
             Line(label, color, 1, 7, 3, 35);
-            var title = Caption(name);
+            var title = RustyUi.Cell(name);
             title.Width = Gutter - 13;
-            ToolTipService.SetToolTip(title, name);
-            Put(label, title, 9, 4);
-            Put(label, Caption($"{Text(track, "count")} events"), 9, 24);
-            Line(line, accent, 0, 0, width, 1, .18);
+            Put(label, title, 9, 3);
+            Put(label, Caption(continuation ? "Overlap" : Amount(track.GetProperty("count").GetInt32(), "event")), 9, 24);
+            Line(line, accent, 0, 0, width, 1, continuation ? .08 : .24);
             foreach (var mark in track.GetProperty("bars").EnumerateArray())
             {
                 int id = mark.GetProperty("index").GetInt32();
@@ -160,9 +161,10 @@ public sealed partial class MainWindow
                     args.Handled = true;
                     await GuardAsync(() => EventDialog(id));
                 };
-                string description = $"{Text(item, "title")}   ·   {Text(item, "dates")}   ·   {name}";
+                string description = $"{Text(item, "title")}   ·   {Text(item, "dates")}   ·   {Text(item, "duration")}   ·   {name}";
                 AutomationProperties.SetName(button, description);
-                var tooltip = Stack(Heading(Text(item, "title")), Caption($"{Text(item, "dates")}   ·   {name}"), Caption("Double-click to edit"));
+                var tooltip = Stack(Wrapped(Heading(Text(item, "title"))),
+                    Wrapped(Caption($"{Text(item, "dates")}   ·   {Text(item, "duration")}   ·   {name}")), Caption("Double-click to edit"));
                 tooltip.MaxWidth = 350;
                 if (Text(item, "notes") is { Length: > 0 } note)
                     tooltip.Children.Add(new TextBlock { Text = note, TextWrapping = TextWrapping.Wrap, MaxLines = 4 });
@@ -219,7 +221,8 @@ public sealed partial class MainWindow
         double leftEdge = Math.Clamp((first - origin) * width / span, 0, width - 4);
         double rightEdge = Math.Clamp((first + days - origin) * width / span, leftEdge + 4, width);
         var frame = new Border { BorderBrush = accent, BorderThickness = new Thickness(1.5), CornerRadius = new CornerRadius(4),
-            Background = (Brush)Application.Current.Resources["PreviewTint"], Height = 31, Width = rightEdge - leftEdge, IsHitTestVisible = false };
+            Background = highContrast ? null : (Brush)Application.Current.Resources["PreviewTint"],
+            Height = 31, Width = rightEdge - leftEdge, IsHitTestVisible = false };
         Put(overview, frame, Gutter + leftEdge, 1);
         ToolTipService.SetToolTip(overview, $"Overview   ·   {Text(all, "earliest")} – {Text(all, "latest")}\nAll matching starts. Click or drag here to jump.");
 
@@ -328,7 +331,15 @@ public sealed partial class MainWindow
             wheel = 0;
             if (Current()) await GuardAsync(() => ShiftView("zoom", pivot, factor));
         };
-        var layout = Stack(ruler, scroll, overview, status);
+        var graph = Stack(ruler, scroll, overview);
+        graph.Spacing = 2;
+        // The engine has a 280px minimum plotting area. Keep the axis and lanes together below that width.
+        FrameworkElement surface = width > 282 ? graph : new ScrollViewer
+        {
+            Content = graph, HorizontalScrollMode = ScrollMode.Enabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollMode = ScrollMode.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        var layout = Stack(surface, status);
         layout.Spacing = 2;
         return layout;
     }

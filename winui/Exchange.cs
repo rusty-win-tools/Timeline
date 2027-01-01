@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Storage;
@@ -103,12 +102,23 @@ public sealed partial class MainWindow
     private void RenderExchange()
     {
         Status(exchangePage);
+        Border? import = null;
         if (Reviewing) ReviewImport(library.GetProperty("review"));
-        else exchangePage.Children.Add(Card(Stack(Heading("Add timelines"),
-            Detail("Drop one Timeline JSON backup or UTF-8 CSV up to 8 MiB, or press Ctrl+O. Review before adding new timelines. Existing names receive a number."),
-            Caption("CSV header: title,start,end,lane,notes"),
-            Detail("Title and start are required. Use YYYY-MM-DD. A blank end creates a milestone. Empty lanes become General."))));
-        if (!HasTimeline) return;
+        else
+        {
+            var header = Detail("title,start,end,lane,notes");
+            header.IsTextSelectionEnabled = true;
+            import = Card(Stack(Heading("Add timelines"),
+                Detail("Drop one Timeline JSON backup or UTF-8 CSV up to 8 MiB, or press Ctrl+O."),
+                Wrapped(Caption("Review the file before adding new timelines. Names already in use receive a number.")),
+                RustyUi.Inset(TwoLines(Caption("CSV header"), header)),
+                Detail("Title and start are required. Use YYYY-MM-DD. A blank end creates a milestone. Empty lanes become General.")));
+        }
+        if (!HasTimeline)
+        {
+            if (import != null) exchangePage.Children.Add(import);
+            return;
+        }
         string active = Text(CurrentTimeline, "name");
         var choice = Choice("Contents", Entries.GetArrayLength() == 0
             ? ["All timelines · JSON backup", "Active timeline · JSON"]
@@ -119,7 +129,7 @@ public sealed partial class MainWindow
         {
             1 => $"All events from “{active}”, including filtered events, in lossless Timeline JSON.",
             2 => $"All events from “{active}”. Formula-like text is prefixed with an apostrophe for spreadsheets. Use JSON for a lossless copy.",
-            _ => $"Include all {Timelines.GetArrayLength()} timelines, including changes held in memory. Pending imports are excluded."
+            _ => $"Back up the library ({Amount(Timelines.GetArrayLength(), "timeline")}), including changes held in memory. Pending imports are excluded."
         };
         choice.SelectionChanged += (_, _) => Describe();
         Describe();
@@ -144,14 +154,15 @@ public sealed partial class MainWindow
             if (await Transfer(new { op = "export", revision, path, format, confirmed = true }, "Writing export…") != null)
                 Notify($"Created {path}.", InfoBarSeverity.Success);
         }, true);
-        exchangePage.Children.Add(Card(Stack(Heading("Save a separate copy"), Columns(choice, filename), description,
-            Detail("Exports are unencrypted. Choose a private folder. Existing files are never replaced."), save)));
+        var export = Card(Stack(Heading("Save a separate copy"), RustyUi.Pair(choice, filename, 530, 1.18), description,
+            Wrapped(Caption("Exports are unencrypted. Choose a private folder. Existing files are never replaced.")), save));
+        exchangePage.Children.Add(import == null ? export : RustyUi.Pair(import, export, 755, .92));
     }
 
     private void ReviewImport(JsonElement review)
     {
         var incoming = review.GetProperty("timelines");
-        var names = incoming.EnumerateArray().Select(t => $"{Text(t, "name")}    ·    {t.GetProperty("events").GetArrayLength()} events").ToArray();
+        var names = incoming.EnumerateArray().Select(t => $"{Text(t, "name")}    ·    {Amount(t.GetProperty("events").GetArrayLength(), "event")}").ToArray();
         var target = Choice("Names after import", names);
         var details = Stack();
         void Show(int offset)
@@ -160,42 +171,51 @@ public sealed partial class MainWindow
             if (target.SelectedIndex < 0) return;
             var items = incoming[target.SelectedIndex].GetProperty("events");
             int count = items.GetArrayLength();
-            if (count == 0) { details.Children.Add(Caption("This timeline is empty.")); return; }
+            if (count == 0)
+            {
+                details.Children.Add(RustyUi.Empty("\uE9D2", "No events in this timeline",
+                    "Importing will create an empty history. You can add events after the import."));
+                return;
+            }
             var last = items.EnumerateArray().Select(item => Text(item, "end") is { Length: > 0 } end
                 ? end : Text(item, "start")).Max(StringComparer.Ordinal);
-            details.Children.Add(Caption($"{Text(items[0], "start")} – {last}    ·    {count:N0} events"));
+            details.Children.Add(Wrapped(Caption($"{Text(items[0], "start")} – {last}    ·    {Amount(count, "event")}")));
             if (count > EventPageSize)
                 details.Children.Add(Pager(offset, count, EventPageSize, "events", Show));
-            var list = new ListView { MaxHeight = 195 };
-            AutomationProperties.SetName(list, "Events in the import review");
-            var selected = Detail("");
-            for (int i = offset; i < Math.Min(count, offset + EventPageSize); i++)
-            {
-                var item = items[i];
-                list.Items.Add($"{Text(item, "start")}   ·   {Text(item, "title")}   ·   {Text(item, "lane")}");
-            }
+            var page = items.EnumerateArray().Skip(offset).Take(EventPageSize).ToArray();
+            var (table, list) = EventTable(page, 245, "Events in the import review");
+            var selected = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Top };
             list.SelectionChanged += (_, _) =>
             {
                 if (list.SelectedIndex < 0) return;
-                var item = items[offset + list.SelectedIndex];
+                var item = page[list.SelectedIndex];
                 string dates = Text(item, "start") + (Text(item, "end") is { Length: > 0 } end ? $" – {end}" : " · Milestone");
-                selected.Text = $"{Text(item, "title")}   ·   {Text(item, "lane")}\n{dates}\n{Text(item, "notes")}";
+                var entry = Stack(Wrapped(Heading(Text(item, "title"))), TwoLines(Detail(dates), Wrapped(Caption(Text(item, "lane")))));
+                if (Text(item, "notes") is { Length: > 0 } text)
+                {
+                    var notes = Detail(text);
+                    notes.IsTextSelectionEnabled = true;
+                    entry.Children.Add(new ScrollViewer { Content = notes, MaxHeight = 145 });
+                }
+                selected.Content = RustyUi.Inset(entry);
             };
             list.SelectedIndex = 0;
-            details.Children.Add(list);
-            details.Children.Add(new ScrollViewer { Content = selected, MaxHeight = 95 });
+            details.Children.Add(RustyUi.Pair(table, selected, 725, 1.6));
         }
         target.SelectionChanged += (_, _) => Show(0);
         Show(0);
         var revision = Revision;
-        var add = ActionButton("Add all timelines", async () =>
+        string histories = Amount(names.Length, "timeline"), events = Amount(review.GetProperty("count").GetInt32(), "event");
+        var add = ActionButton(names.Length == 1 ? "Add timeline" : "Add all timelines", async () =>
         {
             if (!await ConfirmAsync("Add the reviewed timelines?",
-                $"Add {names.Length} new timelines and {Text(review, "count")} events to this library? Existing timelines will not be replaced.", "Add")) return;
+                $"Add {histories} with {events} to this library? Existing timelines will not be replaced.", "Add")) return;
             await Change(new { op = "accept", revision, confirmed = true });
             GoTo(0);
         }, true);
-        exchangePage.Children.Add(Card(Stack(Heading($"Review {names.Length} timelines  ·  {Text(review, "count")} events"),
-            Detail(Text(review, "path")), target, details, Bar(add, ActionButton("Cancel import", () => Change(new { op = "cancel", revision }, true))))));
+        var source = Wrapped(Caption(Text(review, "path")));
+        source.IsTextSelectionEnabled = true;
+        exchangePage.Children.Add(Card(Stack(Wrapped(Heading($"Review {histories}  ·  {events}")),
+            source, target, details, RustyUi.Toolbar(add, ActionButton("Cancel import", () => Change(new { op = "cancel", revision }, true))))));
     }
 }
